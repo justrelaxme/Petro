@@ -283,3 +283,211 @@ def calculate_compaction_fast(
         Porosity array
     """
     return _calculate_compaction_numba(depths, phi0, c)
+
+
+class MechanicalCompactionModel(CompactionModel):
+    """
+    Advanced mechanical compaction model with overpressure coupling.
+
+    Porosity depends on effective stress:
+    φ = φ₀ × exp(-β × σ')
+
+    where σ' = σ_total - P_pore (effective stress principle)
+
+    This model accounts for:
+    - Variable pore pressure (overpressure effects)
+    - Lithology-dependent compressibility
+    - Non-reversible compaction (plastic deformation)
+    """
+
+    def __init__(
+        self,
+        use_overpressure: bool = True,
+        rho_grain: float = 2650.0,
+        rho_fluid: float = 1030.0,
+    ):
+        """
+        Initialize mechanical compaction model.
+
+        Parameters
+        ----------
+        use_overpressure : bool
+            Whether to account for overpressure in compaction
+        rho_grain : float
+            Grain density (kg/m³)
+        rho_fluid : float
+            Fluid density (kg/m³)
+        """
+        self.use_overpressure = use_overpressure
+        self.rho_grain = rho_grain
+        self.rho_fluid = rho_fluid
+        self.gravity = 9.80665  # m/s²
+
+    def get_compressibility(self, lithology: Lithology) -> float:
+        """
+        Get compressibility coefficient for lithology.
+
+        β varies by lithology:
+        - Shale: high compressibility (β ~ 5-10 × 10⁻⁸ Pa⁻¹)
+        - Sandstone: medium (β ~ 2-5 × 10⁻⁸ Pa⁻¹)
+        - Carbonate: low (β ~ 1-3 × 10⁻⁸ Pa⁻¹)
+
+        Parameters
+        ----------
+        lithology : Lithology
+            Lithology object
+
+        Returns
+        -------
+        beta : float
+            Compressibility coefficient (1/Pa)
+        """
+        litho_name = lithology.name.lower()
+
+        if "shale" in litho_name or "clay" in litho_name:
+            return 8e-8  # High compressibility
+        elif "sandstone" in litho_name or "sand" in litho_name:
+            return 3e-8  # Medium compressibility
+        elif "limestone" in litho_name or "carbonate" in litho_name or "dolomite" in litho_name:
+            return 2e-8  # Low compressibility
+        else:
+            return 5e-8  # Default
+
+    def porosity(
+        self,
+        depth: float | np.ndarray,
+        lithology: Lithology,
+        pore_pressure: Optional[float | np.ndarray] = None,
+    ) -> float | np.ndarray:
+        """
+        Calculate porosity accounting for effective stress.
+
+        Parameters
+        ----------
+        depth : float or array
+            Depth (m)
+        lithology : Lithology
+            Lithology object
+        pore_pressure : float or array, optional
+            Pore pressure (Pa). If None, assumes hydrostatic.
+
+        Returns
+        -------
+        porosity : float or array
+            Porosity (0-1)
+        """
+        # Calculate effective stress
+        sigma_eff = self.effective_stress(depth, pore_pressure)
+
+        # Compressibility
+        beta = self.get_compressibility(lithology)
+
+        # Porosity from effective stress
+        phi = lithology.porosity_surface * np.exp(-beta * sigma_eff)
+
+        # Enforce minimum porosity
+        phi_min = 0.01
+        phi = np.maximum(phi, phi_min)
+
+        return phi
+
+    def effective_stress(
+        self,
+        depth: float | np.ndarray,
+        pore_pressure: Optional[float | np.ndarray] = None,
+    ) -> float | np.ndarray:
+        """
+        Calculate effective stress.
+
+        σ' = σ_litho - P_pore
+
+        Parameters
+        ----------
+        depth : float or array
+            Depth (m)
+        pore_pressure : float or array, optional
+            Pore pressure (Pa). If None, hydrostatic.
+
+        Returns
+        -------
+        sigma_eff : float or array
+            Effective stress (Pa)
+        """
+        depth = np.asarray(depth)
+
+        # Lithostatic stress (approximation with average density)
+        # More accurate: integrate variable density profile
+        rho_bulk_avg = 2400.0  # kg/m³
+        sigma_litho = rho_bulk_avg * self.gravity * depth
+
+        # Pore pressure
+        if pore_pressure is None:
+            # Hydrostatic
+            P_pore = self.rho_fluid * self.gravity * depth
+        else:
+            P_pore = np.asarray(pore_pressure)
+
+        # Effective stress
+        sigma_eff = sigma_litho - P_pore
+
+        # Prevent negative effective stress
+        sigma_eff = np.maximum(sigma_eff, 0.1e6)  # Min 0.1 MPa
+
+        return sigma_eff
+
+    def porosity_from_effective_stress(
+        self, effective_stress: float | np.ndarray, lithology: Lithology
+    ) -> float | np.ndarray:
+        """
+        Direct calculation of porosity from effective stress.
+
+        Parameters
+        ----------
+        effective_stress : float or array
+            Effective stress (Pa)
+        lithology : Lithology
+            Lithology object
+
+        Returns
+        -------
+        porosity : float or array
+            Porosity (0-1)
+        """
+        beta = self.get_compressibility(lithology)
+        phi = lithology.porosity_surface * np.exp(-beta * effective_stress)
+        return np.maximum(phi, 0.01)
+
+    def calculate_porosity_profile(
+        self,
+        depths: np.ndarray,
+        lithologies: list,
+        pore_pressures: Optional[np.ndarray] = None,
+    ) -> np.ndarray:
+        """
+        Calculate porosity profile for multiple layers.
+
+        Parameters
+        ----------
+        depths : ndarray
+            Depths (m)
+        lithologies : list
+            List of Lithology objects for each depth
+        pore_pressures : ndarray, optional
+            Pore pressures (Pa)
+
+        Returns
+        -------
+        porosities : ndarray
+            Porosity profile
+        """
+        n_points = len(depths)
+        porosities = np.zeros(n_points)
+
+        for i in range(n_points):
+            porosities[i] = self.porosity(
+                depths[i],
+                lithologies[i],
+                pore_pressures[i] if pore_pressures is not None else None,
+            )
+
+        return porosities

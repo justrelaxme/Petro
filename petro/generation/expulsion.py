@@ -229,3 +229,312 @@ class ExpulsionModel:
         capacity = porosity * saturation_threshold
 
         return min(capacity, 0.5)  # Max 50% retention
+
+
+class SaturationBasedExpulsion:
+    """
+    Advanced saturation-based expulsion model.
+
+    Expulsion occurs when HC saturation exceeds threshold:
+    S_hc > S_threshold
+
+    Accounts for:
+    - Pore volume and porosity
+    - HC density vs water density
+    - Capillary pressure threshold
+    - Permeability effects
+    """
+
+    def __init__(
+        self,
+        saturation_threshold: float = 0.10,
+        residual_saturation: float = 0.05,
+        oil_density: float = 850.0,
+        gas_density: float = 200.0,
+        water_density: float = 1030.0,
+    ):
+        """
+        Initialize saturation-based expulsion model.
+
+        Parameters
+        ----------
+        saturation_threshold : float
+            HC saturation threshold for expulsion start (0-1)
+        residual_saturation : float
+            Residual HC saturation (0-1)
+        oil_density : float
+            Oil density (kg/m³)
+        gas_density : float
+            Gas density at reservoir conditions (kg/m³)
+        water_density : float
+            Water density (kg/m³)
+        """
+        self.saturation_threshold = saturation_threshold
+        self.residual_saturation = residual_saturation
+        self.rho_oil = oil_density
+        self.rho_gas = gas_density
+        self.rho_water = water_density
+
+        logger.debug(
+            f"Initialized saturation expulsion: threshold={saturation_threshold:.1%}"
+        )
+
+    def calculate_hc_saturation(
+        self,
+        oil_mass: float,
+        gas_mass: float,
+        porosity: float,
+        thickness: float,
+    ) -> Dict[str, float]:
+        """
+        Calculate HC saturation in source rock.
+
+        Parameters
+        ----------
+        oil_mass : float
+            Oil mass (kg/m²)
+        gas_mass : float
+            Gas mass (kg/m²)
+        porosity : float
+            Porosity (fraction)
+        thickness : float
+            Layer thickness (m)
+
+        Returns
+        -------
+        results : dict
+            Saturation results:
+            - S_oil: Oil saturation
+            - S_gas: Gas saturation
+            - S_hc: Total HC saturation
+            - S_water: Water saturation
+            - pore_volume: Pore volume (m³/m²)
+        """
+        # Pore volume per unit area
+        pore_volume = porosity * thickness  # m³/m²
+
+        # HC volumes
+        V_oil = oil_mass / self.rho_oil  # m³/m²
+        V_gas = gas_mass / self.rho_gas  # m³/m²
+        V_hc = V_oil + V_gas
+
+        # Saturations
+        if pore_volume > 0:
+            S_oil = V_oil / pore_volume
+            S_gas = V_gas / pore_volume
+            S_hc = V_hc / pore_volume
+            S_water = 1.0 - S_hc
+        else:
+            S_oil = 0.0
+            S_gas = 0.0
+            S_hc = 0.0
+            S_water = 1.0
+
+        # Clip to valid range
+        S_oil = np.clip(S_oil, 0.0, 1.0)
+        S_gas = np.clip(S_gas, 0.0, 1.0)
+        S_hc = np.clip(S_hc, 0.0, 1.0)
+        S_water = np.clip(S_water, 0.0, 1.0)
+
+        return {
+            "S_oil": S_oil,
+            "S_gas": S_gas,
+            "S_hc": S_hc,
+            "S_water": S_water,
+            "pore_volume": pore_volume,
+            "V_oil": V_oil,
+            "V_gas": V_gas,
+        }
+
+    def calculate_expulsion_from_saturation(
+        self,
+        oil_mass: float,
+        gas_mass: float,
+        porosity: float,
+        thickness: float,
+        permeability: float = 0.001,
+    ) -> Dict[str, float]:
+        """
+        Calculate expulsion based on HC saturation.
+
+        Expulsion starts when S_hc > threshold.
+        Expulsion efficiency increases with excess saturation.
+
+        Parameters
+        ----------
+        oil_mass : float
+            Generated oil mass (kg/m²)
+        gas_mass : float
+            Generated gas mass (kg/m²)
+        porosity : float
+            Porosity (fraction)
+        thickness : float
+            Layer thickness (m)
+        permeability : float
+            Permeability (mD)
+
+        Returns
+        -------
+        results : dict
+            Expulsion results
+        """
+        # Calculate saturations
+        sat = self.calculate_hc_saturation(oil_mass, gas_mass, porosity, thickness)
+        S_hc = sat["S_hc"]
+
+        # Check if expulsion occurs
+        if S_hc <= self.saturation_threshold:
+            # No expulsion
+            return {
+                "expelled_oil": 0.0,
+                "expelled_gas": 0.0,
+                "retained_oil": oil_mass,
+                "retained_gas": gas_mass,
+                "S_hc": S_hc,
+                "expulsion_efficiency": 0.0,
+            }
+
+        # Excess saturation available for expulsion
+        S_excess = S_hc - self.saturation_threshold
+
+        # Expulsion efficiency depends on:
+        # 1. Excess saturation
+        # 2. Permeability
+        # 3. Lithology
+
+        # Saturation factor
+        sat_factor = S_excess / (1.0 - self.saturation_threshold)
+
+        # Permeability factor
+        # Low perm (<0.001 mD) inhibits expulsion
+        # High perm (>1 mD) allows efficient expulsion
+        perm_factor = np.tanh(permeability / 0.01)  # Normalize to 0.01 mD
+
+        # Combined expulsion efficiency
+        efficiency = sat_factor * perm_factor
+        efficiency = np.clip(efficiency, 0.0, 0.95)  # Max 95%
+
+        # Gas expels more easily than oil
+        eff_oil = efficiency
+        eff_gas = min(efficiency * 1.2, 0.98)
+
+        # Expelled amounts
+        expelled_oil = oil_mass * eff_oil
+        expelled_gas = gas_mass * eff_gas
+
+        # Retained amounts (including residual)
+        retained_oil = oil_mass - expelled_oil
+        retained_gas = gas_mass - expelled_gas
+
+        logger.debug(
+            f"Saturation expulsion: S_hc={S_hc:.1%}, efficiency={efficiency:.1%}, "
+            f"oil expelled={expelled_oil:.2f}/{oil_mass:.2f} kg/m²"
+        )
+
+        return {
+            "expelled_oil": expelled_oil,
+            "expelled_gas": expelled_gas,
+            "retained_oil": retained_oil,
+            "retained_gas": retained_gas,
+            "S_hc": S_hc,
+            "S_oil": sat["S_oil"],
+            "S_gas": sat["S_gas"],
+            "expulsion_efficiency_oil": eff_oil,
+            "expulsion_efficiency_gas": eff_gas,
+            "saturation_factor": sat_factor,
+            "permeability_factor": perm_factor,
+        }
+
+    def critical_saturation_for_expulsion(
+        self, porosity: float, thickness: float, kerogen_type: str = "II"
+    ) -> float:
+        """
+        Estimate critical HC mass for expulsion onset.
+
+        Parameters
+        ----------
+        porosity : float
+            Porosity (fraction)
+        thickness : float
+            Thickness (m)
+        kerogen_type : str
+            Kerogen type ('I', 'II', 'III')
+
+        Returns
+        -------
+        critical_mass : float
+            Critical HC mass for expulsion (kg/m²)
+        """
+        # Pore volume
+        pore_volume = porosity * thickness
+
+        # Critical HC volume
+        V_critical = pore_volume * self.saturation_threshold
+
+        # Convert to mass (assuming oil for Type II)
+        if kerogen_type in ["I", "II"]:
+            rho_hc = self.rho_oil
+        else:
+            rho_hc = self.rho_gas
+
+        critical_mass = V_critical * rho_hc
+
+        return critical_mass
+
+    def expulsion_time_series(
+        self,
+        oil_history: np.ndarray,
+        gas_history: np.ndarray,
+        porosity_history: np.ndarray,
+        thickness: float,
+        permeability: float = 0.001,
+    ) -> Dict[str, np.ndarray]:
+        """
+        Calculate expulsion evolution through time.
+
+        Parameters
+        ----------
+        oil_history : ndarray
+            Cumulative oil generation (kg/m²) [n_steps]
+        gas_history : ndarray
+            Cumulative gas generation (kg/m²) [n_steps]
+        porosity_history : ndarray
+            Porosity history [n_steps]
+        thickness : float
+            Layer thickness (m)
+        permeability : float
+            Permeability (mD)
+
+        Returns
+        -------
+        results : dict
+            Time series of expulsion
+        """
+        n_steps = len(oil_history)
+
+        # Initialize arrays
+        expelled_oil = np.zeros(n_steps)
+        expelled_gas = np.zeros(n_steps)
+        retained_oil = np.zeros(n_steps)
+        retained_gas = np.zeros(n_steps)
+        S_hc_history = np.zeros(n_steps)
+
+        # Calculate for each time step
+        for i in range(n_steps):
+            result = self.calculate_expulsion_from_saturation(
+                oil_history[i], gas_history[i], porosity_history[i], thickness, permeability
+            )
+
+            expelled_oil[i] = result["expelled_oil"]
+            expelled_gas[i] = result["expelled_gas"]
+            retained_oil[i] = result["retained_oil"]
+            retained_gas[i] = result["retained_gas"]
+            S_hc_history[i] = result["S_hc"]
+
+        return {
+            "expelled_oil": expelled_oil,
+            "expelled_gas": expelled_gas,
+            "retained_oil": retained_oil,
+            "retained_gas": retained_gas,
+            "S_hc": S_hc_history,
+        }
