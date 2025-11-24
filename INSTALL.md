@@ -2,7 +2,9 @@
 
 ## System Requirements
 
-- **Python**: 3.11 or higher
+- **Python**: **3.11, 3.12, or 3.13** (recommended: 3.12)
+  - ⚠️ **Python 3.14+ not yet supported** (due to numba compatibility)
+  - ⚠️ **Python 3.10 and below not supported**
 - **Operating System**: Linux, macOS, or Windows
 - **RAM**: Minimum 4GB (8GB recommended)
 - **Disk Space**: ~500MB for installation
@@ -67,15 +69,23 @@ pip install -e .
 ```bash
 # Install system dependencies
 sudo apt-get update
-sudo apt-get install python3.11 python3-pip python3-venv git
+sudo apt-get install python3.12 python3-pip python3-venv git
 
 # Clone and install
 git clone https://github.com/justrelaxme/Petro.git
 cd Petro
-python3.11 -m venv venv
+python3.12 -m venv venv
 source venv/bin/activate
 pip install -r requirements.txt
 pip install -e .
+```
+
+**If Python 3.12 not available:**
+```bash
+# Use Python 3.11
+sudo apt-get install python3.11 python3.11-venv
+python3.11 -m venv venv
+source venv/bin/activate
 ```
 
 ### macOS
@@ -84,34 +94,85 @@ pip install -e .
 # Install Homebrew if not installed
 /bin/bash -c "$(curl -fsSL https://raw.githubusercontent.com/Homebrew/install/HEAD/install.sh)"
 
-# Install Python 3.11+
-brew install python@3.11 git
+# Install Python 3.12
+brew install python@3.12 git
 
 # Clone and install
 git clone https://github.com/justrelaxme/Petro.git
 cd Petro
-python3.11 -m venv venv
+python3.12 -m venv venv
 source venv/bin/activate
 pip install -r requirements.txt
 pip install -e .
 ```
 
+**Alternative Python versions:**
+```bash
+# Python 3.11 also supported
+brew install python@3.11
+python3.11 -m venv venv
+```
+
 ### Windows
 
-```bash
-# Install Python 3.11+ from python.org
-# Open Command Prompt or PowerShell
+**⚠️ Important: Install Python 3.12 (not 3.14+)**
 
+1. **Download Python 3.12.7** from:
+   - https://www.python.org/downloads/release/python-3127/
+   - Choose "Windows installer (64-bit)"
+
+2. **During installation:**
+   - ✅ Check "Add Python to PATH"
+   - ✅ Choose "Install Now"
+
+3. **Install Petro:**
+
+```bash
+# Open Command Prompt or PowerShell
 # Clone and install
 git clone https://github.com/justrelaxme/Petro.git
 cd Petro
-python -m venv venv
+
+# Create virtual environment with Python 3.12
+py -3.12 -m venv venv
 venv\Scripts\activate
+
+# Install dependencies
 pip install -r requirements.txt
 pip install -e .
 ```
 
+**If you have Python 3.14:**
+```bash
+# Option 1: Install Python 3.12 side-by-side
+# Then use: py -3.12 -m venv venv
+
+# Option 2: Temporarily skip numba (reduced performance)
+pip install numpy scipy pandas matplotlib pydantic loguru
+pip install -e .
+```
+
 ## Troubleshooting
+
+### Problem: `Cannot install on Python version 3.14.0`
+
+**Error:**
+```
+RuntimeError: Cannot install on Python version 3.14.0; only versions >=3.10,<3.14 are supported.
+```
+
+**Solution:**
+```bash
+# Install Python 3.12 from python.org
+# Then create new virtual environment:
+py -3.12 -m venv venv
+venv\Scripts\activate  # Windows
+# OR
+source venv/bin/activate  # Linux/macOS
+
+pip install -r requirements.txt
+pip install -e .
+```
 
 ### Problem: `ModuleNotFoundError: No module named 'petro'`
 
