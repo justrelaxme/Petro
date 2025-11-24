@@ -468,7 +468,7 @@ class PorePressureModel:
 
         # Initialize arrays
         pore_pressures = np.zeros(n_points)
-        hydrosta_pressures = np.zeros(n_points)
+        hydrostatic_pressures = np.zeros(n_points)
         lithostatic_pressures = np.zeros(n_points)
         overpressures = np.zeros(n_points)
         pressure_ratios = np.zeros(n_points)
